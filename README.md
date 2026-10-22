@@ -2,6 +2,17 @@
 
 > High-performance asynchronous backend service for the **FairSplit** financial settlement and expense-sharing platform built on **Ktor 3.0**, **Exposed ORM**, **Flyway**, and **PostgreSQL**.
 
+---
+
+### 🔗 Project Repositories & Quick Links
+| Resource | Link |
+|---|---|
+| ⚙️ **Backend Service (Ktor / Postgres)** | [github.com/yeshuwahane/fairplit-backend](https://github.com/yeshuwahane/fairplit-backend) |
+| 📱 **Mobile Client (KMP / CMP)** | [github.com/yeshuwahane/fairsplit-mobile](https://github.com/yeshuwahane/fairsplit-mobile) |
+| 📥 **Android APK Download** | [Download Latest Release APK](https://github.com/yeshuwahane/fairsplit-mobile/releases/tag/release) |
+
+---
+
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Ktor](https://img.shields.io/badge/Ktor-3.0.3-087CFA?logo=ktor&logoColor=white)](https://ktor.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
