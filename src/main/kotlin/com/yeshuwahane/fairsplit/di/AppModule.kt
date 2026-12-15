@@ -49,6 +49,9 @@ fun appModule(applicationConfig: ApplicationConfig) = module {
     single<com.yeshuwahane.fairsplit.realtime.broadcaster.EpicRealtimeBroadcaster> {
         com.yeshuwahane.fairsplit.realtime.broadcaster.InMemoryEpicRealtimeBroadcaster()
     }
+
+    // AI Expense Assistant
+    single { com.yeshuwahane.fairsplit.ai.service.GeminiAiService() }
 }
 
 

@@ -9,8 +9,8 @@ data class DatabaseConfig(
     val url: String = "",
     val user: String = "",
     val password: String = "",
-    val maxPoolSize: Int = 10,
-    val minIdle: Int = 2,
+    val maxPoolSize: Int = 5,
+    val minIdle: Int = 1,
     val connectionTimeoutMs: Long = 30000L
 ) {
     val isPostgreSql: Boolean
@@ -120,11 +120,17 @@ data class DatabaseConfig(
         }
 
         fun fromConfig(config: ApplicationConfig): DatabaseConfig {
-            val url = config.propertyOrNull("database.url")?.getString() ?: ""
-            val user = config.propertyOrNull("database.user")?.getString() ?: ""
-            val password = config.propertyOrNull("database.password")?.getString() ?: ""
-            val poolSize = config.propertyOrNull("database.maxPoolSize")?.getString()?.toIntOrNull() ?: 10
-            val minIdle = config.propertyOrNull("database.minIdle")?.getString()?.toIntOrNull() ?: 2
+            val url = System.getenv("DATABASE_URL")?.takeIf { it.isNotBlank() }
+                ?: config.propertyOrNull("database.url")?.getString() ?: ""
+            val user = System.getenv("DATABASE_USER")?.takeIf { it.isNotBlank() }
+                ?: config.propertyOrNull("database.user")?.getString() ?: ""
+            val password = System.getenv("DATABASE_PASSWORD")?.takeIf { it.isNotBlank() }
+                ?: config.propertyOrNull("database.password")?.getString() ?: ""
+            val poolSize = (System.getenv("DATABASE_MAX_POOL_SIZE")?.toIntOrNull()
+                ?: config.propertyOrNull("database.maxPoolSize")?.getString()?.toIntOrNull()
+                ?: 5).coerceIn(1, 5)
+            val minIdle = (config.propertyOrNull("database.minIdle")?.getString()?.toIntOrNull() ?: 1)
+                .coerceIn(1, poolSize)
             val timeout = config.propertyOrNull("database.connectionTimeoutMs")?.getString()?.toLongOrNull() ?: 30000L
             return DatabaseConfig(
                 url = url,

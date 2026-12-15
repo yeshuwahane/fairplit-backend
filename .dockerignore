@@ -9,4 +9,7 @@ data/
 uploads/
 .env
 *.env
+local.properties
+*.db
+*.sqlite*
 .git

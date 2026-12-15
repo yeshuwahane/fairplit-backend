@@ -27,6 +27,11 @@ dependencies {
     implementation(ktorLibs.server.auth)
     implementation(ktorLibs.server.websockets)
 
+    // Ktor Client for external integrations (Gemini AI)
+    implementation(ktorLibs.client.core)
+    implementation(ktorLibs.client.cio)
+    implementation(ktorLibs.client.contentNegotiation)
+
     // Logging
     implementation(libs.logback.classic)
 

@@ -9,3 +9,5 @@ data/
 uploads/
 .env
 *.env
+local.properties
+*.local.properties

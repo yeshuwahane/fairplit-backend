@@ -59,6 +59,13 @@ sealed class AppException(
         cause: Throwable? = null
     ) : AppException(code, HttpStatusCode.TooManyRequests, message, details, cause)
 
+    class ServiceUnavailable(
+        message: String = "Service unavailable",
+        code: ErrorCode = ErrorCode.INTERNAL_ERROR,
+        details: String? = null,
+        cause: Throwable? = null
+    ) : AppException(code, HttpStatusCode.ServiceUnavailable, message, details, cause)
+
     class Internal(
         message: String = "Internal server error",
         cause: Throwable? = null

@@ -649,7 +649,9 @@ fun Application.configureSyncRoutes(
 
                         put("/{id}") {
                             val idStr = call.parameters["id"] ?: ""
-                            val epicId = UUID.fromString(idStr)
+                            val epicId = try { UUID.fromString(idStr) } catch (_: Exception) {
+                                return@put call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                            }
                             val callerId = resolveCallerId(call, null).let { id ->
                                 if (userRepository.findById(id) == null) {
                                     epicRepository.getMembers(epicId).firstOrNull { it.role == EpicMemberRole.OWNER }?.userId ?: id
@@ -664,7 +666,9 @@ fun Application.configureSyncRoutes(
 
                         delete("/{id}") {
                             val idStr = call.parameters["id"] ?: ""
-                            val epicId = UUID.fromString(idStr)
+                            val epicId = try { UUID.fromString(idStr) } catch (_: Exception) {
+                                return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                            }
                             val callerId = resolveCallerId(call, null).let { id ->
                                 if (userRepository.findById(id) == null) {
                                     epicRepository.getMembers(epicId).firstOrNull { it.role == EpicMemberRole.OWNER }?.userId ?: id
@@ -678,7 +682,9 @@ fun Application.configureSyncRoutes(
                         }
 
                         delete("/{id}/members/{memberId}") {
-                            val epicId = UUID.fromString(call.parameters["id"] ?: "")
+                            val epicId = try { UUID.fromString(call.parameters["id"] ?: "") } catch (_: Exception) {
+                                return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                            }
                             val targetMemberId = parseOrGenerateUuid(call.parameters["memberId"])
                             val callerId = resolveCallerId(call, null).let { id ->
                                 if (userRepository.findById(id) == null) {
@@ -762,7 +768,10 @@ fun Application.configureSyncRoutes(
                             }
 
                             post {
-                                val epicId = UUID.fromString(call.parameters["id"] ?: "")
+                                val idStr = call.parameters["id"] ?: ""
+                                val epicId = try { UUID.fromString(idStr) } catch (_: Exception) {
+                                    return@post call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                                }
                                 val rawJson = call.receiveText()
                                 val req = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString<SyncExpenseDto>(rawJson)
                                 val idempotencyKey = call.request.headers["Idempotency-Key"]
@@ -843,8 +852,12 @@ fun Application.configureSyncRoutes(
                             }
 
                             delete("/{expenseId}") {
-                                val epicId = UUID.fromString(call.parameters["id"] ?: "")
-                                val expenseId = UUID.fromString(call.parameters["expenseId"] ?: "")
+                                val epicId = try { UUID.fromString(call.parameters["id"] ?: "") } catch (_: Exception) {
+                                    return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                                }
+                                val expenseId = try { UUID.fromString(call.parameters["expenseId"] ?: "") } catch (_: Exception) {
+                                    return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid expense ID"))
+                                }
                                 val callerId = resolveCallerId(call, null)
 
                                 val deleteResult = expenseService.deleteExpense(callerId, epicId, expenseId)
@@ -939,7 +952,9 @@ fun Application.configureSyncRoutes(
 
                         put("/{transactionId}") {
                             val txIdStr = call.parameters["transactionId"] ?: ""
-                            val settlementId = UUID.fromString(txIdStr)
+                            val settlementId = try { UUID.fromString(txIdStr) } catch (_: Exception) {
+                                return@put call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid transaction ID"))
+                            }
                             val rawJson = call.receiveText()
                             val req = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString<SyncTransactionDto>(rawJson)
                             val callerId = resolveCallerId(call, req.fromMember.id)
@@ -979,7 +994,9 @@ fun Application.configureSyncRoutes(
 
                         delete("/{transactionId}") {
                             val txIdStr = call.parameters["transactionId"] ?: ""
-                            val settlementId = UUID.fromString(txIdStr)
+                            val settlementId = try { UUID.fromString(txIdStr) } catch (_: Exception) {
+                                return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid transaction ID"))
+                            }
                             val existing = settlementRepository.findById(settlementId)
                                 ?: return@delete call.respond(HttpStatusCode.NotFound, ApiResponse.error("NOT_FOUND", "Settlement not found"))
                             val callerId = resolveCallerId(call, existing.fromUserId.toString())

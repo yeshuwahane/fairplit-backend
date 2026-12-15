@@ -28,12 +28,15 @@ class DatabaseFactory(private val config: DatabaseConfig) : Closeable {
             logger.info("Connecting to embedded database at {}", config.sanitizedUrl)
         }
 
+        val clampedMaxPool = config.maxPoolSize.coerceIn(1, 5)
+        val clampedMinIdle = config.minIdle.coerceIn(1, clampedMaxPool)
+
         val hikariConfig = HikariConfig().apply {
             jdbcUrl = effectiveUrl
             if (effectiveUser.isNotBlank()) username = effectiveUser
             if (effectivePassword.isNotBlank()) password = effectivePassword
-            maximumPoolSize = config.maxPoolSize
-            minimumIdle = config.minIdle
+            maximumPoolSize = clampedMaxPool
+            minimumIdle = clampedMinIdle
             connectionTimeout = config.connectionTimeoutMs
             driverClassName = driver
             isAutoCommit = false
@@ -52,7 +55,8 @@ class DatabaseFactory(private val config: DatabaseConfig) : Closeable {
 
         if (!isPostgres) {
             org.jetbrains.exposed.sql.transactions.transaction(database!!) {
-                org.jetbrains.exposed.sql.SchemaUtils.create(
+                @Suppress("DEPRECATION")
+                org.jetbrains.exposed.sql.SchemaUtils.createMissingTablesAndColumns(
                     com.yeshuwahane.fairsplit.user.table.UsersTable,
                     com.yeshuwahane.fairsplit.auth.table.AuthIdentitiesTable,
                     com.yeshuwahane.fairsplit.auth.table.PhoneOtpChallengesTable,
