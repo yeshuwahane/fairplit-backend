@@ -50,8 +50,9 @@ fun appModule(applicationConfig: ApplicationConfig) = module {
         com.yeshuwahane.fairsplit.realtime.broadcaster.InMemoryEpicRealtimeBroadcaster()
     }
 
-    // AI Expense Assistant
+    // AI Expense Assistant & Cloud Storage
     single { com.yeshuwahane.fairsplit.ai.service.GeminiAiService() }
+    single { com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService(get()) }
 }
 
 

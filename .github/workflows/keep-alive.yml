@@ -1,0 +1,24 @@
+name: Render Keep-Alive
+
+on:
+  schedule:
+    # Ping every 14 minutes to prevent Render free-tier sleep (15 min idle threshold)
+    - cron: '*/14 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping FairSplit backend /health endpoint
+        env:
+          RENDER_HEALTH_URL: ${{ secrets.RENDER_HEALTH_URL }}
+        run: |
+          if [ -z "$RENDER_HEALTH_URL" ]; then
+            echo "RENDER_HEALTH_URL secret is not configured; skipping ping."
+            exit 0
+          fi
+          echo "Pinging $RENDER_HEALTH_URL ..."
+          curl --fail --silent --show-error --max-time 60 "$RENDER_HEALTH_URL"
+          echo ""
+          echo "Keep-alive ping succeeded."

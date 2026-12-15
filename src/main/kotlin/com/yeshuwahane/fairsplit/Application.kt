@@ -105,6 +105,7 @@ fun Application.module() {
     val idempotencyService = get<com.yeshuwahane.fairsplit.domain.service.IdempotencyService>()
     val epicRealtimeBroadcaster = get<com.yeshuwahane.fairsplit.realtime.broadcaster.EpicRealtimeBroadcaster>()
     val geminiAiService = get<com.yeshuwahane.fairsplit.ai.service.GeminiAiService>()
+    val supabaseStorageService = get<com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService>()
 
     // Register Routes
     configureHealthRoutes()
@@ -127,7 +128,7 @@ fun Application.module() {
         userRepository = userRepository,
         idempotencyService = idempotencyService,
         epicRealtimeBroadcaster = epicRealtimeBroadcaster,
-        storageConfig = get()
+        supabaseStorageService = supabaseStorageService
     )
 }
 

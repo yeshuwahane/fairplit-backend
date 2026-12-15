@@ -120,13 +120,13 @@ data class DatabaseConfig(
         }
 
         fun fromConfig(config: ApplicationConfig): DatabaseConfig {
-            val url = System.getenv("DATABASE_URL")?.takeIf { it.isNotBlank() }
+            val url = EnvResolver.get("DATABASE_URL")
                 ?: config.propertyOrNull("database.url")?.getString() ?: ""
-            val user = System.getenv("DATABASE_USER")?.takeIf { it.isNotBlank() }
+            val user = EnvResolver.get("DATABASE_USER")
                 ?: config.propertyOrNull("database.user")?.getString() ?: ""
-            val password = System.getenv("DATABASE_PASSWORD")?.takeIf { it.isNotBlank() }
+            val password = EnvResolver.get("DATABASE_PASSWORD")
                 ?: config.propertyOrNull("database.password")?.getString() ?: ""
-            val poolSize = (System.getenv("DATABASE_MAX_POOL_SIZE")?.toIntOrNull()
+            val poolSize = (EnvResolver.get("DATABASE_MAX_POOL_SIZE")?.toIntOrNull()
                 ?: config.propertyOrNull("database.maxPoolSize")?.getString()?.toIntOrNull()
                 ?: 5).coerceIn(1, 5)
             val minIdle = (config.propertyOrNull("database.minIdle")?.getString()?.toIntOrNull() ?: 1)

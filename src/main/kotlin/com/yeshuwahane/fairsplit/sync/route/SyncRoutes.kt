@@ -155,7 +155,8 @@ data class JoinEpicRequest(
 data class SyncImageUploadRequest(
     val fileName: String,
     val base64Data: String,
-    val mimeType: String = "image/jpeg"
+    val mimeType: String = "image/jpeg",
+    val folder: String = "receipts"
 )
 
 @Serializable
@@ -175,7 +176,8 @@ fun Application.configureSyncRoutes(
     userRepository: UserRepository,
     idempotencyService: IdempotencyService,
     epicRealtimeBroadcaster: com.yeshuwahane.fairsplit.realtime.broadcaster.EpicRealtimeBroadcaster,
-    storageConfig: com.yeshuwahane.fairsplit.config.StorageConfig = com.yeshuwahane.fairsplit.config.StorageConfig()
+    supabaseStorageService: com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService =
+        com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService(com.yeshuwahane.fairsplit.config.StorageConfig())
 ) {
     // Helper to map an Epic + its members + server-derived balances into a SyncEpicDto
     suspend fun buildSyncEpicDto(epic: Epic, callerId: UUID?): SyncEpicDto {
@@ -309,56 +311,40 @@ fun Application.configureSyncRoutes(
     routing {
         fun Route.syncEndpoints() {
             route("/sync") {
-                // Image uploads
+                // Cloud Image uploads (Supabase Storage - no local ephemeral disk writes)
                 route("/upload") {
                     post {
-                        try {
-                            val req = call.receive<SyncImageUploadRequest>()
-                            val uploadsDir = File(storageConfig.uploadDir).canonicalFile
-                            uploadsDir.mkdirs()
-                            val rawName = File(req.fileName).name // Strips any directory traversal like ../
-                            val ext = rawName.substringAfterLast('.', "jpg").lowercase().filter { it.isLetterOrDigit() }
-                            val allowedExts = setOf("jpg", "jpeg", "png", "webp", "gif")
-                            val safeExt = if (ext in allowedExts) ext else "jpg"
-                            val cleanName = "${UUID.randomUUID()}_${System.currentTimeMillis()}.$safeExt"
-                            val targetFile = File(uploadsDir, cleanName).canonicalFile
-                            if (!targetFile.toPath().startsWith(uploadsDir.toPath())) {
-                                call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_FILENAME", "Invalid file name"))
-                                return@post
-                            }
-                            val cleanBase64 = req.base64Data.substringAfter("base64,").trim()
-                            val bytes = java.util.Base64.getDecoder().decode(cleanBase64)
-                            if (bytes.size > 15 * 1024 * 1024) { // 15MB limit
-                                call.respond(HttpStatusCode.PayloadTooLarge, ApiResponse.error("PAYLOAD_TOO_LARGE", "Image exceeds 15MB limit"))
-                                return@post
-                            }
-                            targetFile.writeBytes(bytes)
-                            val publicUrl = "/api/v1/sync/uploads/$cleanName"
-                            call.respond(HttpStatusCode.OK, ApiResponse.success(SyncImageUploadResponse(url = publicUrl, fileName = cleanName)))
+                        val req = call.receive<SyncImageUploadRequest>()
+                        val cleanBase64 = req.base64Data.substringAfter("base64,").trim()
+                        val bytes = try {
+                            java.util.Base64.getDecoder().decode(cleanBase64)
                         } catch (e: Exception) {
-                            call.respond(HttpStatusCode.BadRequest, ApiResponse.error("UPLOAD_FAILED", e.message ?: "Failed to upload image"))
+                            return@post call.respond(
+                                HttpStatusCode.BadRequest,
+                                ApiResponse.error("INVALID_BASE64", "Invalid base64 image payload")
+                            )
                         }
+
+                        val uploaded = supabaseStorageService.uploadImage(
+                            bytes = bytes,
+                            originalFileName = req.fileName,
+                            mimeType = req.mimeType,
+                            folder = req.folder
+                        )
+
+                        call.respond(
+                            HttpStatusCode.OK,
+                            ApiResponse.success(SyncImageUploadResponse(url = uploaded.publicUrl, fileName = uploaded.fileName))
+                        )
                     }
                 }
 
                 route("/uploads/{fileName}") {
                     get {
-                        val fileName = call.parameters["fileName"] ?: ""
-                        val uploadsDir = File(storageConfig.uploadDir).canonicalFile
-                        val file = File(uploadsDir, File(fileName).name).canonicalFile
-                        if (file.exists() && file.isFile && file.toPath().startsWith(uploadsDir.toPath())) {
-                            val ext = file.extension.lowercase()
-                            val contentType = when (ext) {
-                                "png" -> io.ktor.http.ContentType.Image.PNG
-                                "gif" -> io.ktor.http.ContentType.Image.GIF
-                                "webp" -> io.ktor.http.ContentType.parse("image/webp")
-                                else -> io.ktor.http.ContentType.Image.JPEG
-                            }
-                            call.response.header(io.ktor.http.HttpHeaders.ContentType, contentType.toString())
-                            call.respondFile(file)
-                        } else {
-                            call.respond(HttpStatusCode.NotFound, ApiResponse.error("NOT_FOUND", "File not found"))
-                        }
+                        call.respond(
+                            HttpStatusCode.Gone,
+                            ApiResponse.error("LOCAL_STORAGE_DISABLED", "Local uploads are disabled; images are served via Supabase Storage.")
+                        )
                     }
                 }
 
@@ -404,10 +390,7 @@ fun Application.configureSyncRoutes(
                                 flywayHistory = -1L
                             }
 
-                            val uploadFilesCount = try {
-                                val d = File(storageConfig.uploadDir)
-                                if (d.exists() && d.isDirectory) d.listFiles()?.count { it.isFile } ?: 0 else 0
-                            } catch (_: Exception) { 0 }
+                            val uploadFilesCount = 0
 
                             DatabaseStatusDto(
                                 databaseProduct = dbProduct,
@@ -484,18 +467,7 @@ fun Application.configureSyncRoutes(
                                 try { exec("DELETE FROM $table;") } catch (_: Exception) {}
                             }
 
-                            // 3. Clean up uploaded files/receipts
-                            var deletedFiles = 0
-                            try {
-                                val dirs = listOf(File(storageConfig.uploadDir), File("data/uploads"), File("uploads"))
-                                dirs.forEach { dir ->
-                                    if (dir.exists() && dir.isDirectory) {
-                                        dir.listFiles()?.forEach { file ->
-                                            if (file.isFile && file.delete()) deletedFiles++
-                                        }
-                                    }
-                                }
-                            } catch (_: Exception) {}
+                            val deletedFiles = 0
 
                             // 4. Verify post-reset counts
                             val afterCounts = mutableMapOf<String, Long>()
