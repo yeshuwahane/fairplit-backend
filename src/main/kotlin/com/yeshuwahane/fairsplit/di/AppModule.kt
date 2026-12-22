@@ -9,6 +9,9 @@ import com.yeshuwahane.fairsplit.config.JwtConfig
 import com.yeshuwahane.fairsplit.config.StorageConfig
 import com.yeshuwahane.fairsplit.infrastructure.auth.JwtProvider
 import com.yeshuwahane.fairsplit.infrastructure.database.DatabaseFactory
+import com.yeshuwahane.fairsplit.notification.NotificationService
+import com.yeshuwahane.fairsplit.user.repository.UserDeviceRepository
+import com.yeshuwahane.fairsplit.user.repository.UserDeviceRepositoryImpl
 import com.yeshuwahane.fairsplit.user.repository.UserRepository
 import com.yeshuwahane.fairsplit.user.repository.UserRepositoryImpl
 import io.ktor.server.config.*
@@ -27,6 +30,7 @@ fun appModule(applicationConfig: ApplicationConfig) = module {
 
     // Repositories
     single<UserRepository> { UserRepositoryImpl() }
+    single<UserDeviceRepository> { UserDeviceRepositoryImpl() }
     single<AuthIdentityRepository> { AuthIdentityRepositoryImpl() }
     single<OtpRepository> { OtpRepositoryImpl() }
     single<RefreshSessionRepository> { RefreshSessionRepositoryImpl() }
@@ -50,9 +54,10 @@ fun appModule(applicationConfig: ApplicationConfig) = module {
         com.yeshuwahane.fairsplit.realtime.broadcaster.InMemoryEpicRealtimeBroadcaster()
     }
 
-    // AI Expense Assistant & Cloud Storage
+    // AI Expense Assistant, Cloud Storage & Push Notifications
     single { com.yeshuwahane.fairsplit.ai.service.GeminiAiService() }
     single { com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService(get()) }
+    single { NotificationService(get()) }
 }
 
 

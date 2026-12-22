@@ -95,6 +95,7 @@ fun Application.module() {
 
     val authIdentityRepository = get<com.yeshuwahane.fairsplit.auth.repository.AuthIdentityRepository>()
     val userRepository = get<com.yeshuwahane.fairsplit.user.repository.UserRepository>()
+    val userDeviceRepository = get<com.yeshuwahane.fairsplit.user.repository.UserDeviceRepository>()
     val epicService = get<com.yeshuwahane.fairsplit.domain.service.EpicService>()
     val expenseService = get<com.yeshuwahane.fairsplit.domain.service.ExpenseService>()
     val settlementService = get<com.yeshuwahane.fairsplit.domain.service.SettlementService>()
@@ -106,11 +107,14 @@ fun Application.module() {
     val epicRealtimeBroadcaster = get<com.yeshuwahane.fairsplit.realtime.broadcaster.EpicRealtimeBroadcaster>()
     val geminiAiService = get<com.yeshuwahane.fairsplit.ai.service.GeminiAiService>()
     val supabaseStorageService = get<com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService>()
+    val notificationService = get<com.yeshuwahane.fairsplit.notification.NotificationService>()
+
+    notificationService.initFirebase()
 
     // Register Routes
     configureHealthRoutes()
     configureAuthRoutes(phoneAuthService, tokenService, appConfig, authIdentityRepository, userRepository)
-    configureUserRoutes(userService)
+    configureUserRoutes(userService, userDeviceRepository)
     configureAiRoutes(geminiAiService)
     configureRealtimeRoutes(
         epicRealtimeBroadcaster = epicRealtimeBroadcaster,
@@ -128,7 +132,8 @@ fun Application.module() {
         userRepository = userRepository,
         idempotencyService = idempotencyService,
         epicRealtimeBroadcaster = epicRealtimeBroadcaster,
-        supabaseStorageService = supabaseStorageService
+        supabaseStorageService = supabaseStorageService,
+        notificationService = notificationService
     )
 }
 

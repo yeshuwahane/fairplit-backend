@@ -54,6 +54,9 @@ dependencies {
     runtimeOnly(libs.jjwt.impl)
     runtimeOnly(libs.jjwt.jackson)
 
+    // Firebase Admin SDK (FCM)
+    implementation(libs.firebase.admin)
+
     // Testing
     testImplementation(kotlin("test"))
     testImplementation(ktorLibs.server.testHost)

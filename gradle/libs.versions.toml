@@ -8,6 +8,7 @@ flyway = "10.20.0"
 h2 = "2.3.232"
 koin = "4.0.2"
 jjwt = "0.12.6"
+firebaseAdmin = "9.4.3"
 testcontainers = "1.20.4"
 
 [libraries]
@@ -31,6 +32,9 @@ koin-logger-slf4j = { module = "io.insert-koin:koin-logger-slf4j", version.ref =
 jjwt-api = { module = "io.jsonwebtoken:jjwt-api", version.ref = "jjwt" }
 jjwt-impl = { module = "io.jsonwebtoken:jjwt-impl", version.ref = "jjwt" }
 jjwt-jackson = { module = "io.jsonwebtoken:jjwt-jackson", version.ref = "jjwt" }
+
+# Push Notifications (Firebase Admin)
+firebase-admin = { module = "com.google.firebase:firebase-admin", version.ref = "firebaseAdmin" }
 
 # Testcontainers
 testcontainers-core = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }

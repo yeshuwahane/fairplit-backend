@@ -177,7 +177,8 @@ fun Application.configureSyncRoutes(
     idempotencyService: IdempotencyService,
     epicRealtimeBroadcaster: com.yeshuwahane.fairsplit.realtime.broadcaster.EpicRealtimeBroadcaster,
     supabaseStorageService: com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService =
-        com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService(com.yeshuwahane.fairsplit.config.StorageConfig())
+        com.yeshuwahane.fairsplit.sync.service.SupabaseStorageService(com.yeshuwahane.fairsplit.config.StorageConfig()),
+    notificationService: com.yeshuwahane.fairsplit.notification.NotificationService? = null
 ) {
     // Helper to map an Epic + its members + server-derived balances into a SyncEpicDto
     suspend fun buildSyncEpicDto(epic: Epic, callerId: UUID?): SyncEpicDto {
@@ -815,9 +816,22 @@ fun Application.configureSyncRoutes(
                                     req.copy(id = result.data.id.toString())
                                 }
 
-                                // Post-commit publish
+                                // Post-commit publish & push notify
                                 if (eventsToPublish.isNotEmpty()) {
                                     epicRealtimeBroadcaster.publish(eventsToPublish)
+                                    val paidByUuid = parseOrGenerateUuid(req.paidBy.id)
+                                    val participantUuids = req.participants.map { parseOrGenerateUuid(it.id) }.ifEmpty { listOf(paidByUuid) }
+                                    val epicTitle = epicRepository.findById(epicId)?.title ?: "FairSplit"
+                                    val paidByName = userRepository.findById(paidByUuid)?.name ?: req.paidBy.name
+                                    notificationService?.notifyExpenseCreated(
+                                        actorId = callerId,
+                                        epicId = epicId,
+                                        epicTitle = epicTitle,
+                                        expenseTitle = req.title,
+                                        paidByName = paidByName,
+                                        amountMinor = Math.round(req.amount * 100.0),
+                                        participantIds = participantUuids
+                                    )
                                 }
 
                                 call.respond(HttpStatusCode.OK, ApiResponse.success(created))
@@ -914,8 +928,18 @@ fun Application.configureSyncRoutes(
                                     method = "CASH",
                                     notes = req.subtitle
                                 )
-                                // Post-commit publish
+                                // Post-commit publish & push notify
                                 epicRealtimeBroadcaster.publish(setResult.events)
+                                val epicTitle = epicRepository.findById(epicId)?.title ?: req.epicName.ifBlank { "FairSplit" }
+                                val fromName = userRepository.findById(fromId)?.name ?: req.fromMember.name
+                                notificationService?.notifySettlementRecorded(
+                                    actorId = callerId,
+                                    epicId = epicId,
+                                    epicTitle = epicTitle,
+                                    fromName = fromName,
+                                    toUserId = toId,
+                                    amountMinor = amountMinor
+                                )
                                 req.copy(id = setResult.data.id.toString(), status = setResult.data.status)
                             }
 
