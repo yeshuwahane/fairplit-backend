@@ -38,9 +38,19 @@ class GeminiAiService(
         isLenient = true
     }
 
-    private fun resolveModel(): String {
+    internal fun resolveModel(): String {
         return com.yeshuwahane.fairsplit.config.EnvResolver.get("GEMINI_MODEL")
-            ?: "gemini-2.5-flash"
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_GEMINI_MODEL
+    }
+
+    internal fun candidateModelsFor(primaryModel: String = resolveModel()): List<String> {
+        return listOf(primaryModel, DEFAULT_GEMINI_MODEL, "gemini-2.0-flash", "gemini-flash-latest").distinct()
+    }
+
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
     }
 
     private fun resolveApiKey(): String? {
@@ -140,21 +150,23 @@ class GeminiAiService(
         }
 
         val primaryModel = resolveModel()
-        val candidateModels = listOf(primaryModel, "gemini-2.5-flash", "gemini-2.5-flash-lite").distinct()
+        val candidateModels = candidateModelsFor(primaryModel)
 
         var lastError: Exception? = null
+        val errorDetails = mutableListOf<String>()
         var responseJsonString: String? = null
 
         for (model in candidateModels) {
-            val endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-            logger.info("Calling Gemini API with model: {}", model)
+            val endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            logger.info("Calling Gemini API: POST {} (model={})", endpointUrl, model)
 
             try {
                 val response = client.post(endpointUrl) {
                     timeout {
-                        requestTimeoutMillis = 25_000L
-                        socketTimeoutMillis = 25_000L
+                        requestTimeoutMillis = 35_000L
+                        socketTimeoutMillis = 35_000L
                     }
+                    header("x-goog-api-key", apiKey)
                     contentType(ContentType.Application.Json)
                     setBody(requestPayload)
                 }
@@ -165,18 +177,29 @@ class GeminiAiService(
                     break
                 } else {
                     val errorBody = response.bodyAsText()
-                    logger.warn("Gemini model {} returned status {}: {}. Attempting fallback...", model, response.status, errorBody)
-                    lastError = AppException.Internal("Gemini API error ($model): ${response.status.description}")
+                    logger.error(
+                        "Gemini API non-200 error [model={}, url={}, status={} {}]: {}",
+                        model,
+                        endpointUrl,
+                        response.status.value,
+                        response.status.description,
+                        errorBody
+                    )
+                    val summary = "$model -> ${response.status.value} ${response.status.description}: ${errorBody.take(300)}"
+                    errorDetails.add(summary)
+                    lastError = AppException.Internal("Gemini API error ($summary)")
                 }
             } catch (e: Exception) {
-                logger.warn("Failed with Gemini model {}: {}. Attempting fallback...", model, e.message)
+                logger.error("Gemini API request exception [model={}, url={}]: {}", model, endpointUrl, e.message, e)
+                errorDetails.add("$model -> ${e::class.simpleName}: ${e.message}")
                 lastError = e
             }
         }
 
         if (responseJsonString == null) {
+            val combinedErrors = errorDetails.joinToString(" | ").ifBlank { lastError?.message ?: "All candidate models failed" }
             throw AppException.Internal(
-                "Failed to communicate with AI parsing service: ${lastError?.message ?: "All candidate models failed"}",
+                "Failed to communicate with AI parsing service: $combinedErrors",
                 cause = lastError
             )
         }
@@ -187,10 +210,23 @@ class GeminiAiService(
             val firstCandidate = candidates?.firstOrNull()?.jsonObject
             val content = firstCandidate?.get("content")?.jsonObject
             val parts = content?.get("parts")?.jsonArray
-            val text = parts?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+            val rawText = parts?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
                 ?: throw AppException.Internal("Empty response from AI parsing service")
 
-            val parsedResponse = json.decodeFromString<AiParseExpenseResponse>(text)
+            val cleanedJson = rawText.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val jsonBody = if (cleanedJson.startsWith("{")) {
+                cleanedJson
+            } else {
+                val start = cleanedJson.indexOf('{')
+                val end = cleanedJson.lastIndexOf('}')
+                if (start >= 0 && end > start) cleanedJson.substring(start, end + 1) else cleanedJson
+            }
+
+            val parsedResponse = json.decodeFromString<AiParseExpenseResponse>(jsonBody)
 
             // Normalize and balance splits so sum equals totalAmountPaise exactly
             val normalizedSplits = if (parsedResponse.splits.isEmpty() && request.memberNames.isNotEmpty()) {
