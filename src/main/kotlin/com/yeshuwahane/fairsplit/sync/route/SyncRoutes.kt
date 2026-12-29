@@ -650,7 +650,11 @@ fun Application.configureSyncRoutes(
                         delete("/{id}") {
                             val idStr = call.parameters["id"] ?: ""
                             val epicId = try { UUID.fromString(idStr) } catch (_: Exception) {
-                                return@delete call.respond(HttpStatusCode.BadRequest, ApiResponse.error("INVALID_ID", "Invalid epic ID"))
+                                // Non-UUID local IDs never existed on the server; treat delete as idempotent 200 OK
+                                return@delete call.respond(HttpStatusCode.OK, ApiResponse.success(true))
+                            }
+                            if (epicRepository.findById(epicId) == null) {
+                                return@delete call.respond(HttpStatusCode.OK, ApiResponse.success(true))
                             }
                             val callerId = resolveCallerId(call, null).let { id ->
                                 if (userRepository.findById(id) == null) {

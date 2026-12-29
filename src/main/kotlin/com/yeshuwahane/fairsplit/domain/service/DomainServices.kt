@@ -253,6 +253,10 @@ class EpicService(
     }
 
     suspend fun deleteEpic(callerId: UUID, epicId: UUID): DomainResult<Boolean> = dbQuery {
+        // Idempotent delete: if the Epic does not exist or was already soft-deleted, succeed cleanly
+        epicRepository.findById(epicId)
+            ?: return@dbQuery DomainResult(data = true, events = emptyList())
+
         val member = epicRepository.findMember(epicId, callerId)
             ?: throw AppException.Forbidden("You are not a member of this Epic", ErrorCode.FORBIDDEN)
         if (member.role != EpicMemberRole.OWNER) {

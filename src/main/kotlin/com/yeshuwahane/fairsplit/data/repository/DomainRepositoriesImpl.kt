@@ -97,6 +97,9 @@ class EpicRepositoryImpl : EpicRepository {
 
     override suspend fun deleteEpic(id: UUID): Boolean = dbQuery {
         val now = Instant.now()
+        ExpensesTable.update({ (ExpensesTable.epicId eq id) and ExpensesTable.deletedAt.isNull() }) {
+            it[deletedAt] = now
+        }
         val count = EpicsTable.update({ (EpicsTable.id eq id) and EpicsTable.deletedAt.isNull() }) {
             it[deletedAt] = now
         }

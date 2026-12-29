@@ -727,4 +727,30 @@ class DomainServicesIntegrationTest {
         assertTrue(setReplay.events.isEmpty(), "Replayed settlement must not re-fail debt validation or re-emit events")
         assertEquals(1, settlementRepository.findByEpicId(epicFirst.data.id).size)
     }
+
+    @Test
+    fun testDeleteEpicSoftDeletesExpensesAndIsIdempotent() = kotlinx.coroutines.runBlocking {
+        val alice = userRepository.create(name = "Alice")
+        val epic = epicService.createEpic(alice.id, "Temp Epic", null, null).data
+        expenseService.createExpense(
+            callerId = alice.id,
+            epicId = epic.id,
+            title = "Coffee",
+            amountMinor = 15_000L,
+            paidByUserId = alice.id,
+            splitType = SplitType.EQUAL,
+            participantIds = listOf(alice.id)
+        )
+        assertEquals(1, expenseRepository.findByEpicId(epic.id).size)
+
+        val firstDelete = epicService.deleteEpic(alice.id, epic.id)
+        assertTrue(firstDelete.data)
+        assertNull(epicRepository.findById(epic.id))
+        assertTrue(expenseRepository.findByEpicId(epic.id).isEmpty(), "Soft-deleted epic expenses must also be excluded")
+
+        // Second delete must succeed idempotently without throwing 403/404
+        val secondDelete = epicService.deleteEpic(alice.id, epic.id)
+        assertTrue(secondDelete.data)
+        assertTrue(secondDelete.events.isEmpty())
+    }
 }
