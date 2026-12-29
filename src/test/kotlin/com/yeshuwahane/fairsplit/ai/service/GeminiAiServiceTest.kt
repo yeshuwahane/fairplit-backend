@@ -22,7 +22,7 @@ class GeminiAiServiceTest {
     }
 
     @Test
-    fun `rankDiscoveredModels filters unsupported and non-receipt models and sorts newest Flash first`() {
+    fun `rankDiscoveredModels filters deprecated and non-receipt models and puts gemini-3_5-flash-lite and gemini-3_8-flash first`() {
         val service = GeminiAiService()
         val rawModels = listOf(
             GeminiModelInfo("models/gemini-2.5-pro", listOf("generateContent")),
@@ -33,6 +33,8 @@ class GeminiAiServiceTest {
             GeminiModelInfo("models/gemini-2.5-flash-lite", listOf("generateContent")),
             GeminiModelInfo("models/text-embedding-004", listOf("embedContent")),
             GeminiModelInfo("models/gemini-2.5-flash", listOf("generateContent")),
+            GeminiModelInfo("models/gemini-3.8-flash", listOf("generateContent")),
+            GeminiModelInfo("models/gemini-3.5-flash-lite", listOf("generateContent")),
             GeminiModelInfo("models/gemini-3.0-flash-preview", listOf("generateContent")),
             GeminiModelInfo("models/gemini-robotics-er-1.5", listOf("generateContent")),
             GeminiModelInfo("models/gemini-deep-research-pro", listOf("generateContent")),
@@ -42,14 +44,16 @@ class GeminiAiServiceTest {
 
         val ranked = service.rankDiscoveredModels(rawModels)
 
-        // Excludes tts, image, live, embedding, robotics, deep-research, nano-banana, non-generateContent
+        // Excludes deprecated gemini-2.5-flash, tts, image, live, embedding, robotics, deep-research, nano-banana, non-generateContent
+        assertFalse(ranked.contains("gemini-2.5-flash"))
         assertFalse(ranked.any { it.contains("tts") || it.contains("image") || it.contains("live") || it.contains("embedding") })
         assertFalse(ranked.any { it.contains("robotics") || it.contains("deep-research") || it.contains("nano-banana") })
 
-        // Stable newest Flash -> older stable Flash -> Flash-Lite -> preview Flash -> Pro
+        // Prioritizes gemini-3.5-flash-lite & gemini-3.8-flash at front, then newest active Flash -> Flash-Lite -> preview -> Pro
         assertEquals(
             listOf(
-                "gemini-2.5-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash",
                 "gemini-2.0-flash",
                 "gemini-1.5-flash",
                 "gemini-2.5-flash-lite",
@@ -58,6 +62,83 @@ class GeminiAiServiceTest {
             ),
             ranked
         )
+    }
+
+    @Test
+    fun `parseExpense caches 404 models as dead and skips them on subsequent requests`() = kotlinx.coroutines.runBlocking {
+        val hitModels = mutableListOf<String>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1beta/models") { exchange ->
+            val path = exchange.requestURI.path
+            if (path.endsWith("/models")) {
+                val payload = """
+                    {
+                      "models": [
+                        {"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                        {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]}
+                      ]
+                    }
+                """.trimIndent().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            } else {
+                val modelName = path.substringAfter("/models/").substringBefore(":generateContent")
+                hitModels.add(modelName)
+                if (modelName == "gemini-3.5-flash-lite") {
+                    val err = """{"error":{"message":"not found"}}""".toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(404, err.size.toLong())
+                    exchange.responseBody.use { it.write(err) }
+                } else {
+                    val ok = """
+                        {
+                          "candidates": [{
+                            "content": {
+                              "parts": [{
+                                "text": "{\"description\":\"Lunch\",\"totalAmountPaise\":50500,\"paidByName\":\"Yeshu\",\"splits\":[{\"memberName\":\"Yeshu\",\"amountPaise\":50500}]}"
+                              }]
+                            }
+                          }]
+                        }
+                    """.trimIndent().toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(200, ok.size.toLong())
+                    exchange.responseBody.use { it.write(ok) }
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val service = GeminiAiService(
+                envLookup = { key -> if (key == "GEMINI_API_KEY") "test-key" else null },
+                apiBaseUrl = baseUrl
+            )
+            // First request hits gemini-3.5-flash-lite (404), marks dead, falls back to gemini-3.8-flash (200)
+            service.parseExpense(
+                com.yeshuwahane.fairsplit.ai.dto.AiParseExpenseRequest(
+                    rawText = "Lunch 505.00",
+                    sourceType = "RECEIPT",
+                    memberNames = listOf("Yeshu")
+                )
+            )
+            assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), hitModels)
+
+            // Second request must skip the cached 404 model completely and go straight to gemini-3.8-flash
+            hitModels.clear()
+            val second = service.parseExpense(
+                com.yeshuwahane.fairsplit.ai.dto.AiParseExpenseRequest(
+                    rawText = "Lunch 505.00",
+                    sourceType = "RECEIPT",
+                    memberNames = listOf("Yeshu")
+                )
+            )
+            assertEquals(listOf("gemini-3.8-flash"), hitModels)
+            assertEquals(50_500L, second.totalAmountPaise)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

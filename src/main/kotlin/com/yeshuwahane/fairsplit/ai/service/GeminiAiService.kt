@@ -58,6 +58,7 @@ class GeminiAiService(
     private val modelCacheMutex = Mutex()
     private var cachedModels: List<String> = emptyList()
     private var cacheUpdatedAtMs: Long = 0L
+    private val deadModels: MutableSet<String> = mutableSetOf()
 
     internal fun resolveExplicitModelOverride(): String? {
         return envLookup("GEMINI_MODEL")
@@ -75,8 +76,8 @@ class GeminiAiService(
     ): List<String> {
         val explicitOverride = resolveExplicitModelOverride()
         val now = clockMs()
-        val currentCached = modelCacheMutex.withLock {
-            if (!forceRefresh &&
+        val (currentCached, deadSnapshot) = modelCacheMutex.withLock {
+            val cached = if (!forceRefresh &&
                 cachedModels.isNotEmpty() &&
                 (now - cacheUpdatedAtMs) < MODEL_CACHE_TTL_MS
             ) {
@@ -84,10 +85,11 @@ class GeminiAiService(
             } else {
                 null
             }
+            cached to deadModels.toSet()
         }
 
         if (currentCached != null) {
-            return prioritizeExplicitOverride(currentCached, explicitOverride)
+            return filterDeadAndDeprecated(prioritizeExplicitOverride(currentCached, explicitOverride), deadSnapshot)
         }
 
         val discovered = discoverModelsFromApi(apiKey)
@@ -103,12 +105,12 @@ class GeminiAiService(
                 cacheUpdatedAtMs = clockMs()
             }
             logger.info("Discovered {} eligible Gemini models: {}", ranked.size, ranked.joinToString(", "))
-            return prioritizeExplicitOverride(ranked, explicitOverride)
+            return filterDeadAndDeprecated(prioritizeExplicitOverride(ranked, explicitOverride), deadSnapshot)
         }
 
         // Only if discovery itself fails, retain prior cached models or explicit override (no hardcoded model lists)
         val fallback = modelCacheMutex.withLock { cachedModels }
-        return prioritizeExplicitOverride(fallback, explicitOverride)
+        return filterDeadAndDeprecated(prioritizeExplicitOverride(fallback, explicitOverride), deadSnapshot)
     }
 
     private suspend fun discoverModelsFromApi(apiKey: String): List<GeminiModelInfo> {
@@ -163,13 +165,25 @@ class GeminiAiService(
             }
             .map { model -> model.name.removePrefix("models/").trim() }
             .filter { id ->
+                val lower = id.lowercase()
                 id.isNotBlank() &&
-                    id.contains("gemini", ignoreCase = true) &&
-                    EXCLUDED_KEYWORDS.none { excluded -> id.contains(excluded, ignoreCase = true) }
+                    lower.contains("gemini") &&
+                    lower !in DEPRECATED_SKIPPED_MODELS &&
+                    EXCLUDED_KEYWORDS.none { excluded -> lower.contains(excluded) }
             }
             .distinct()
             .sortedWith(modelPreferenceComparator())
             .toList()
+    }
+
+    private fun filterDeadAndDeprecated(
+        models: List<String>,
+        deadSnapshot: Set<String>
+    ): List<String> {
+        return models.filter { model ->
+            val lower = model.lowercase()
+            lower !in DEPRECATED_SKIPPED_MODELS && lower !in deadSnapshot
+        }
     }
 
     private fun prioritizeExplicitOverride(
@@ -181,6 +195,16 @@ class GeminiAiService(
     }
 
     private fun modelPreferenceComparator(): Comparator<String> = Comparator { a, b ->
+        val prefA = PREFERRED_FRONT_MODELS.indexOf(a.lowercase())
+        val prefB = PREFERRED_FRONT_MODELS.indexOf(b.lowercase())
+        if (prefA >= 0 || prefB >= 0) {
+            return@Comparator when {
+                prefA >= 0 && prefB >= 0 -> prefA.compareTo(prefB)
+                prefA >= 0 -> -1
+                else -> 1
+            }
+        }
+
         val tierA = modelTier(a)
         val tierB = modelTier(b)
         if (tierA != tierB) return@Comparator tierA.compareTo(tierB)
@@ -365,6 +389,10 @@ class GeminiAiService(
                     val errorBody = response.bodyAsText()
                     if (response.status == HttpStatusCode.NotFound) {
                         sawNotFound = true
+                        modelCacheMutex.withLock {
+                            deadModels.add(model.lowercase())
+                        }
+                        logger.warn("Marked Gemini model '{}' as dead (404) so future requests skip it", model)
                     }
                     logger.error(
                         "Gemini API non-200 error [model={}, url={}, status={} {}]: {}",
@@ -472,6 +500,15 @@ class GeminiAiService(
         internal const val PER_MODEL_TIMEOUT_MS = 9_000L // 8s-10s fast failover per model
         internal const val MAX_MODELS_PER_REQUEST = 3
         internal const val TOTAL_AI_BUDGET_MS = 22_000L // finishes cleanly under client timeout
+
+        private val DEPRECATED_SKIPPED_MODELS = setOf(
+            "gemini-2.5-flash"
+        )
+
+        private val PREFERRED_FRONT_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash"
+        )
 
         private val EXCLUDED_KEYWORDS = listOf(
             "tts",
