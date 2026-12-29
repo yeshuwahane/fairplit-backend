@@ -10,7 +10,8 @@ interface EpicRepository {
         iconUrl: String?,
         createdBy: UUID,
         currency: String,
-        inviteCode: String
+        inviteCode: String,
+        customId: UUID? = null
     ): Epic
 
     suspend fun findById(id: UUID): Epic?

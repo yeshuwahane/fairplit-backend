@@ -17,9 +17,10 @@ class EpicRepositoryImpl : EpicRepository {
         iconUrl: String?,
         createdBy: UUID,
         currency: String,
-        inviteCode: String
+        inviteCode: String,
+        customId: UUID?
     ): Epic = dbQuery {
-        val newId = UUID.randomUUID()
+        val newId = customId ?: UUID.randomUUID()
         val now = Instant.now()
         EpicsTable.insert {
             it[id] = newId

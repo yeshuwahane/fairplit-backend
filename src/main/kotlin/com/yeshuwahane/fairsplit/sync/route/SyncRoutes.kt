@@ -557,10 +557,15 @@ fun Application.configureSyncRoutes(
                             }
 
                             // Check if an epic already exists with this inviteCode or ID to avoid duplicating
+                            val clientEpicId = if (req.id.isNotBlank()) {
+                                try { UUID.fromString(req.id.trim()) } catch (_: Exception) { null }
+                            } else null
                             val existingByCode = if (req.inviteCode.isNotBlank()) {
                                 try { epicService.getEpicByInviteCode(req.inviteCode) } catch (_: Exception) { null }
                             } else null
-                            val existingById = if (req.id.isNotBlank()) {
+                            val existingById = if (clientEpicId != null) {
+                                try { epicRepository.findById(clientEpicId) } catch (_: Exception) { null }
+                            } else if (req.id.isNotBlank()) {
                                 try { epicRepository.findById(parseOrGenerateUuid(req.id)) } catch (_: Exception) { null }
                             } else null
                             val existing = existingByCode ?: existingById
@@ -574,7 +579,8 @@ fun Application.configureSyncRoutes(
                                 title = req.name,
                                 description = req.description,
                                 iconUrl = null,
-                                customInviteCode = req.inviteCode.takeIf { it.isNotBlank() }
+                                customInviteCode = req.inviteCode.takeIf { it.isNotBlank() },
+                                customId = clientEpicId
                             )
                             val created = epicResult.data
 
@@ -585,12 +591,16 @@ fun Application.configureSyncRoutes(
                                     if (userRepository.findById(mId) == null) {
                                         userRepository.create(id = mId, name = m.name)
                                     }
-                                    epicRepository.addMember(created.id, mId, EpicMemberRole.MEMBER)
+                                    if (epicRepository.findMember(created.id, mId) == null) {
+                                        epicRepository.addMember(created.id, mId, EpicMemberRole.MEMBER)
+                                    }
                                 }
                             }
 
                             // Post-commit publish
-                            epicRealtimeBroadcaster.publish(epicResult.events)
+                            if (epicResult.events.isNotEmpty()) {
+                                epicRealtimeBroadcaster.publish(epicResult.events)
+                            }
 
                             val fullDto = buildSyncEpicDto(created, callerId)
                             call.respond(HttpStatusCode.OK, ApiResponse.success(fullDto))
@@ -749,6 +759,19 @@ fun Application.configureSyncRoutes(
                                 val req = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString<SyncExpenseDto>(rawJson)
                                 val idempotencyKey = call.request.headers["Idempotency-Key"]
                                 val callerId = resolveCallerId(call, req.paidBy.id)
+                                val clientExpenseId = if (req.id.isNotBlank()) {
+                                    try { UUID.fromString(req.id.trim()) } catch (_: Exception) { null }
+                                } else null
+
+                                // Fast idempotent short-circuit if this client expense UUID was already persisted for the epic
+                                val existingExpense = clientExpenseId?.let { expenseRepository.findById(it) }
+                                    ?.takeIf { it.epicId == epicId }
+                                if (existingExpense != null) {
+                                    return@post call.respond(
+                                        HttpStatusCode.OK,
+                                        ApiResponse.success(req.copy(id = existingExpense.id.toString()))
+                                    )
+                                }
 
                                 var eventsToPublish = emptyList<com.yeshuwahane.fairsplit.realtime.model.RealtimeEvent>()
                                 val (created, _) = idempotencyService.executeWithIdempotency<SyncExpenseDto>(
@@ -809,7 +832,8 @@ fun Application.configureSyncRoutes(
                                         participantIds = participantUuids,
                                         splitDetails = splitDetails,
                                         receiptUrl = req.receiptUrl,
-                                        notes = req.note
+                                        notes = req.note,
+                                        customId = clientExpenseId
                                     )
 
                                     eventsToPublish = result.events
@@ -905,12 +929,25 @@ fun Application.configureSyncRoutes(
                             }
 
                             val callerId = resolveCallerId(call, req.fromMember.id)
+                            val clientSettlementId = if (req.id.isNotBlank()) {
+                                try { UUID.fromString(req.id.trim()) } catch (_: Exception) { null }
+                            } else null
+
+                            val existingSettlement = clientSettlementId?.let { settlementRepository.findById(it) }
+                                ?.takeIf { it.epicId == epicId }
+                            if (existingSettlement != null) {
+                                return@post call.respond(
+                                    HttpStatusCode.OK,
+                                    ApiResponse.success(req.copy(id = existingSettlement.id.toString(), status = existingSettlement.status))
+                                )
+                            }
 
                             if (userRepository.findById(fromId) == null) userRepository.create(id = fromId, name = req.fromMember.name)
                             if (userRepository.findById(toId) == null) userRepository.create(id = toId, name = req.toMember.name)
 
                             val amountMinor = Math.round(req.amount * 100.0)
 
+                            var eventsToPublish = emptyList<com.yeshuwahane.fairsplit.realtime.model.RealtimeEvent>()
                             val (saved, _) = idempotencyService.executeWithIdempotency(
                                 userId = callerId,
                                 key = idempotencyKey,
@@ -926,10 +963,16 @@ fun Application.configureSyncRoutes(
                                     toUserId = toId,
                                     amountMinor = amountMinor,
                                     method = "CASH",
-                                    notes = req.subtitle
+                                    notes = req.subtitle,
+                                    customId = clientSettlementId
                                 )
-                                // Post-commit publish & push notify
-                                epicRealtimeBroadcaster.publish(setResult.events)
+                                eventsToPublish = setResult.events
+                                req.copy(id = setResult.data.id.toString(), status = setResult.data.status)
+                            }
+
+                            if (eventsToPublish.isNotEmpty()) {
+                                // Post-commit publish & push notify only for newly created settlements
+                                epicRealtimeBroadcaster.publish(eventsToPublish)
                                 val epicTitle = epicRepository.findById(epicId)?.title ?: req.epicName.ifBlank { "FairSplit" }
                                 val fromName = userRepository.findById(fromId)?.name ?: req.fromMember.name
                                 notificationService?.notifySettlementRecorded(
@@ -940,7 +983,6 @@ fun Application.configureSyncRoutes(
                                     toUserId = toId,
                                     amountMinor = amountMinor
                                 )
-                                req.copy(id = setResult.data.id.toString(), status = setResult.data.status)
                             }
 
                             call.respond(HttpStatusCode.OK, ApiResponse.success(saved))

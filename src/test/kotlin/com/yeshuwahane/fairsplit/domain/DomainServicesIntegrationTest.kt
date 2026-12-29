@@ -650,4 +650,81 @@ class DomainServicesIntegrationTest {
         assertTrue(deleteResult.data)
         assertNull(epicRepository.findById(epic.id))
     }
+
+    @Test
+    fun testClientUuidIdempotencyAcrossEpicExpenseAndSettlement() = kotlinx.coroutines.runBlocking {
+        val alice = userRepository.create(name = "Alice")
+        val bob = userRepository.create(name = "Bob")
+
+        val clientEpicId = UUID.randomUUID()
+        val epicFirst = epicService.createEpic(
+            userId = alice.id,
+            title = "Goa Idempotent",
+            description = null,
+            iconUrl = null,
+            customInviteCode = "GOA999",
+            customId = clientEpicId
+        )
+        val epicReplay = epicService.createEpic(
+            userId = alice.id,
+            title = "Goa Idempotent",
+            description = null,
+            iconUrl = null,
+            customInviteCode = "GOA999",
+            customId = clientEpicId
+        )
+        assertEquals(clientEpicId, epicFirst.data.id)
+        assertEquals(epicFirst.data.id, epicReplay.data.id)
+        assertTrue(epicReplay.events.isEmpty(), "Replayed epic creation must not emit duplicate events")
+
+        epicService.joinEpic(bob.id, epicFirst.data.inviteCode)
+
+        val clientExpenseId = UUID.randomUUID()
+        val expFirst = expenseService.createExpense(
+            callerId = alice.id,
+            epicId = epicFirst.data.id,
+            title = "Lunch",
+            amountMinor = 50_500L,
+            paidByUserId = alice.id,
+            splitType = SplitType.EQUAL,
+            participantIds = listOf(alice.id, bob.id),
+            customId = clientExpenseId
+        )
+        val expReplay = expenseService.createExpense(
+            callerId = alice.id,
+            epicId = epicFirst.data.id,
+            title = "Lunch",
+            amountMinor = 50_500L,
+            paidByUserId = alice.id,
+            splitType = SplitType.EQUAL,
+            participantIds = listOf(alice.id, bob.id),
+            customId = clientExpenseId
+        )
+        assertEquals(clientExpenseId, expFirst.data.id)
+        assertEquals(expFirst.data.id, expReplay.data.id)
+        assertTrue(expReplay.events.isEmpty(), "Replayed expense creation must not emit EXPENSE_CREATED again")
+        assertEquals(1, expenseRepository.findByEpicId(epicFirst.data.id).size)
+
+        val clientSettlementId = UUID.randomUUID()
+        val setFirst = settlementService.createSettlement(
+            callerId = bob.id,
+            epicId = epicFirst.data.id,
+            fromUserId = bob.id,
+            toUserId = alice.id,
+            amountMinor = 25_250L,
+            customId = clientSettlementId
+        )
+        val setReplay = settlementService.createSettlement(
+            callerId = bob.id,
+            epicId = epicFirst.data.id,
+            fromUserId = bob.id,
+            toUserId = alice.id,
+            amountMinor = 25_250L,
+            customId = clientSettlementId
+        )
+        assertEquals(clientSettlementId, setFirst.data.id)
+        assertEquals(setFirst.data.id, setReplay.data.id)
+        assertTrue(setReplay.events.isEmpty(), "Replayed settlement must not re-fail debt validation or re-emit events")
+        assertEquals(1, settlementRepository.findByEpicId(epicFirst.data.id).size)
+    }
 }

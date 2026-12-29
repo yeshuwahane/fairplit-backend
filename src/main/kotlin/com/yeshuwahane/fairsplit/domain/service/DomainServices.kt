@@ -23,8 +23,16 @@ class EpicService(
         description: String?,
         iconUrl: String?,
         currency: String = "INR",
-        customInviteCode: String? = null
+        customInviteCode: String? = null,
+        customId: UUID? = null
     ): DomainResult<Epic> = dbQuery {
+        if (customId != null) {
+            val existing = epicRepository.findById(customId)
+            if (existing != null) {
+                return@dbQuery DomainResult(data = existing, events = emptyList())
+            }
+        }
+
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) {
             throw AppException.Validation("Epic title cannot be blank", ErrorCode.VALIDATION_ERROR)
@@ -42,7 +50,8 @@ class EpicService(
             iconUrl = iconUrl?.trim(),
             createdBy = userId,
             currency = currency.take(3).uppercase(),
-            inviteCode = inviteCode
+            inviteCode = inviteCode,
+            customId = customId
         )
 
         // Creator automatically joins as OWNER
@@ -313,8 +322,16 @@ class ExpenseService(
         participantIds: List<UUID>,
         splitDetails: List<SplitDetail> = emptyList(),
         receiptUrl: String? = null,
-        notes: String? = null
+        notes: String? = null,
+        customId: UUID? = null
     ): DomainResult<Expense> = dbQuery {
+        if (customId != null) {
+            val existing = expenseRepository.findById(customId)
+            if (existing != null && existing.epicId == epicId) {
+                return@dbQuery DomainResult(data = existing, events = emptyList())
+            }
+        }
+
         if (amountMinor <= 0) {
             throw AppException.Validation("Expense amount must be greater than zero", ErrorCode.VALIDATION_ERROR)
         }
@@ -338,8 +355,8 @@ class ExpenseService(
             }
         }
 
-        // Server-side authoritative split calculation
-        val expenseId = UUID.randomUUID()
+        // Server-side authoritative split calculation (preserve client UUID when provided for idempotent retries)
+        val expenseId = customId ?: UUID.randomUUID()
         val now = Instant.now()
         val splits = calculateSplits(
             expenseId = expenseId,
@@ -612,8 +629,17 @@ class SettlementService(
         amountMinor: Long,
         currency: String = "INR",
         method: String = "CASH",
-        notes: String? = null
+        notes: String? = null,
+        customId: UUID? = null
     ): DomainResult<Settlement> = dbQuery {
+        // Idempotent replay guard MUST run before bilateral debt calculation
+        if (customId != null) {
+            val existing = settlementRepository.findById(customId)
+            if (existing != null && existing.epicId == epicId) {
+                return@dbQuery DomainResult(data = existing, events = emptyList())
+            }
+        }
+
         if (amountMinor <= 0) {
             throw AppException.Validation("Settlement amount must be positive", ErrorCode.VALIDATION_ERROR)
         }
@@ -648,7 +674,7 @@ class SettlementService(
 
         val now = Instant.now()
         val settlement = Settlement(
-            id = UUID.randomUUID(),
+            id = customId ?: UUID.randomUUID(),
             epicId = epicId,
             fromUserId = fromUserId,
             toUserId = toUserId,
