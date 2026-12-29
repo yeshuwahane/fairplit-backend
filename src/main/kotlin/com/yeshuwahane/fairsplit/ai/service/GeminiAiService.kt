@@ -46,7 +46,8 @@ class GeminiAiService(
         }
     },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val envLookup: (String) -> String? = { com.yeshuwahane.fairsplit.config.EnvResolver.get(it) }
+    private val envLookup: (String) -> String? = { com.yeshuwahane.fairsplit.config.EnvResolver.get(it) },
+    private val apiBaseUrl: String = "https://generativelanguage.googleapis.com"
 ) {
     private val logger = LoggerFactory.getLogger(GeminiAiService::class.java)
     private val json = Json {
@@ -105,10 +106,8 @@ class GeminiAiService(
             return prioritizeExplicitOverride(ranked, explicitOverride)
         }
 
-        // Only if discovery itself fails, retain prior cache or minimal emergency candidates
-        val fallback = modelCacheMutex.withLock { cachedModels }.ifEmpty {
-            listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
-        }
+        // Only if discovery itself fails, retain prior cached models or explicit override (no hardcoded model lists)
+        val fallback = modelCacheMutex.withLock { cachedModels }
         return prioritizeExplicitOverride(fallback, explicitOverride)
     }
 
@@ -121,7 +120,7 @@ class GeminiAiService(
             do {
                 pageCount++
                 val listUrl = buildString {
-                    append("https://generativelanguage.googleapis.com/v1beta/models?key=")
+                    append("$apiBaseUrl/v1beta/models?key=")
                     append(apiKey)
                     if (!pageToken.isNullOrBlank()) {
                         append("&pageToken=")
@@ -130,9 +129,9 @@ class GeminiAiService(
                 }
                 val response = client.get(listUrl) {
                     timeout {
-                        requestTimeoutMillis = 12_000L
-                        connectTimeoutMillis = 8_000L
-                        socketTimeoutMillis = 12_000L
+                        requestTimeoutMillis = 7_000L
+                        connectTimeoutMillis = 5_000L
+                        socketTimeoutMillis = 7_000L
                     }
                 }
                 if (!response.status.isSuccess()) {
@@ -320,6 +319,7 @@ class GeminiAiService(
             }
         }
 
+        val requestStartedAtMs = clockMs()
         val initialCandidates = getCandidateModels(apiKey, forceRefresh = false)
         val attemptedModels = mutableSetOf<String>()
         val errorDetails = mutableListOf<String>()
@@ -329,16 +329,27 @@ class GeminiAiService(
 
         suspend fun tryCandidates(candidates: List<String>) {
             for (model in candidates) {
+                if (attemptedModels.size >= MAX_MODELS_PER_REQUEST) {
+                    logger.info("Reached MAX_MODELS_PER_REQUEST ({}), stopping failover loop", MAX_MODELS_PER_REQUEST)
+                    break
+                }
+                val remainingBudgetMs = TOTAL_AI_BUDGET_MS - (clockMs() - requestStartedAtMs)
+                if (remainingBudgetMs <= 1_500L) {
+                    logger.warn("Reached TOTAL_AI_BUDGET_MS ({}ms), stopping failover loop early", TOTAL_AI_BUDGET_MS)
+                    break
+                }
                 if (!attemptedModels.add(model)) continue
-                val endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-                logger.info("Calling Gemini API: POST {} (model={})", endpointUrl, model)
+                val callTimeoutMs = minOf(PER_MODEL_TIMEOUT_MS, remainingBudgetMs)
+                val connectTimeoutMs = minOf(5_000L, callTimeoutMs)
+                val endpointUrl = "$apiBaseUrl/v1beta/models/$model:generateContent"
+                logger.info("Calling Gemini API: POST {} (model={}, timeout={}ms)", endpointUrl, model, callTimeoutMs)
 
                 try {
                     val response = client.post(endpointUrl) {
                         timeout {
-                            requestTimeoutMillis = PER_MODEL_TIMEOUT_MS
-                            connectTimeoutMillis = 8_000L
-                            socketTimeoutMillis = PER_MODEL_TIMEOUT_MS
+                            requestTimeoutMillis = callTimeoutMs
+                            connectTimeoutMillis = connectTimeoutMs
+                            socketTimeoutMillis = callTimeoutMs
                         }
                         header("x-goog-api-key", apiKey)
                         contentType(ContentType.Application.Json)
@@ -382,22 +393,25 @@ class GeminiAiService(
 
         tryCandidates(initialCandidates)
 
-        // If all cached candidates failed and we encountered a 404, force-refresh discovery once and try new candidates
-        if (responseJsonString == null && sawNotFound) {
+        // If all cached candidates failed and we encountered a 404, force-refresh discovery once if budget & retries allow
+        val remainingAfterFirstPass = TOTAL_AI_BUDGET_MS - (clockMs() - requestStartedAtMs)
+        if (responseJsonString == null && sawNotFound && attemptedModels.size < MAX_MODELS_PER_REQUEST && remainingAfterFirstPass > 3_000L) {
             logger.warn("All cached Gemini candidates failed with 404 encountered; refreshing model discovery cache...")
             val refreshedCandidates = getCandidateModels(apiKey, forceRefresh = true)
             tryCandidates(refreshedCandidates)
         }
 
         if (responseJsonString == null) {
-            val combinedErrors = errorDetails.joinToString(" | ").ifBlank { lastError?.message ?: "All discovered models failed" }
+            val combinedErrors = errorDetails.joinToString(" | ").ifBlank {
+                lastError?.message ?: "Unable to discover or reach any eligible Gemini models"
+            }
             throw AppException.Internal(
                 "Failed to communicate with AI parsing service: $combinedErrors",
                 cause = lastError
             )
         }
 
-        val rawResponseJson = responseJsonString ?: throw AppException.Internal("Empty response from AI parsing service")
+        val rawResponseJson = checkNotNull(responseJsonString)
 
         return try {
             val root = json.parseToJsonElement(rawResponseJson).jsonObject
@@ -455,7 +469,9 @@ class GeminiAiService(
 
     companion object {
         internal const val MODEL_CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
-        internal const val PER_MODEL_TIMEOUT_MS = 13_000L // 12s-15s fast failover
+        internal const val PER_MODEL_TIMEOUT_MS = 9_000L // 8s-10s fast failover per model
+        internal const val MAX_MODELS_PER_REQUEST = 3
+        internal const val TOTAL_AI_BUDGET_MS = 22_000L // finishes cleanly under client timeout
 
         private val EXCLUDED_KEYWORDS = listOf(
             "tts",

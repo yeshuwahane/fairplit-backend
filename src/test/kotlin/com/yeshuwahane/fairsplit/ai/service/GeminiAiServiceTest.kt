@@ -59,4 +59,76 @@ class GeminiAiServiceTest {
             ranked
         )
     }
+
+    @Test
+    fun `getCandidateModels does not return hardcoded models when discovery fails without cache`() = kotlinx.coroutines.runBlocking {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val bytes = """{"error":"unavailable"}""".toByteArray()
+            exchange.sendResponseHeaders(503, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val service = GeminiAiService(envLookup = { null }, apiBaseUrl = baseUrl)
+            val candidates = service.getCandidateModels("fake-key", forceRefresh = true)
+            assertEquals(emptyList(), candidates)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `parseExpense caps failover attempts at MAX_MODELS_PER_REQUEST`() = kotlinx.coroutines.runBlocking {
+        val hitModels = mutableListOf<String>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1beta/models") { exchange ->
+            val path = exchange.requestURI.path
+            if (path.endsWith("/models")) {
+                val payload = """
+                    {
+                      "models": [
+                        {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                        {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},
+                        {"name":"models/gemini-1.5-flash","supportedGenerationMethods":["generateContent"]},
+                        {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+                        {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}
+                      ]
+                    }
+                """.trimIndent().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            } else {
+                val modelName = path.substringAfter("/models/").substringBefore(":generateContent")
+                hitModels.add(modelName)
+                val err = """{"error":{"message":"overloaded"}}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(503, err.size.toLong())
+                exchange.responseBody.use { it.write(err) }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val service = GeminiAiService(
+                envLookup = { key -> if (key == "GEMINI_API_KEY") "test-key" else null },
+                apiBaseUrl = baseUrl
+            )
+            val ex = kotlin.test.assertFailsWith<com.yeshuwahane.fairsplit.common.error.AppException.Internal> {
+                service.parseExpense(
+                    com.yeshuwahane.fairsplit.ai.dto.AiParseExpenseRequest(
+                        rawText = "Dinner 500",
+                        sourceType = "VOICE",
+                        memberNames = listOf("Yeshu")
+                    )
+                )
+            }
+            assertEquals(GeminiAiService.MAX_MODELS_PER_REQUEST, hitModels.size)
+            kotlin.test.assertTrue(ex.message.contains("Failed to communicate with AI parsing service"))
+        } finally {
+            server.stop(0)
+        }
+    }
 }
