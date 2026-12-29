@@ -6,7 +6,6 @@ import com.yeshuwahane.fairsplit.ai.dto.AiSplitItemDto
 import com.yeshuwahane.fairsplit.common.error.AppException
 import com.yeshuwahane.fairsplit.common.error.ErrorCode
 import io.ktor.client.*
-import io.ktor.client.call.*
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.contentnegotiation.*
@@ -14,8 +13,23 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
+
+@Serializable
+internal data class GeminiModelListResponse(
+    val models: List<GeminiModelInfo> = emptyList(),
+    val nextPageToken: String? = null
+)
+
+@Serializable
+internal data class GeminiModelInfo(
+    val name: String = "",
+    val supportedGenerationMethods: List<String> = emptyList()
+)
 
 class GeminiAiService(
     private val client: HttpClient = HttpClient(CIO) {
@@ -26,11 +40,13 @@ class GeminiAiService(
             })
         }
         install(HttpTimeout) {
-            requestTimeoutMillis = 60_000L
-            connectTimeoutMillis = 30_000L
-            socketTimeoutMillis = 60_000L
+            requestTimeoutMillis = 15_000L
+            connectTimeoutMillis = 10_000L
+            socketTimeoutMillis = 15_000L
         }
-    }
+    },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val envLookup: (String) -> String? = { com.yeshuwahane.fairsplit.config.EnvResolver.get(it) }
 ) {
     private val logger = LoggerFactory.getLogger(GeminiAiService::class.java)
     private val json = Json {
@@ -38,23 +54,178 @@ class GeminiAiService(
         isLenient = true
     }
 
-    internal fun resolveModel(): String {
-        return com.yeshuwahane.fairsplit.config.EnvResolver.get("GEMINI_MODEL")
+    private val modelCacheMutex = Mutex()
+    private var cachedModels: List<String> = emptyList()
+    private var cacheUpdatedAtMs: Long = 0L
+
+    internal fun resolveExplicitModelOverride(): String? {
+        return envLookup("GEMINI_MODEL")
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-            ?: DEFAULT_GEMINI_MODEL
-    }
-
-    internal fun candidateModelsFor(primaryModel: String = resolveModel()): List<String> {
-        return listOf(primaryModel, DEFAULT_GEMINI_MODEL, "gemini-2.0-flash", "gemini-flash-latest").distinct()
-    }
-
-    companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
     }
 
     private fun resolveApiKey(): String? {
-        return com.yeshuwahane.fairsplit.config.EnvResolver.get("GEMINI_API_KEY")
+        return envLookup("GEMINI_API_KEY")
+    }
+
+    internal suspend fun getCandidateModels(
+        apiKey: String,
+        forceRefresh: Boolean = false
+    ): List<String> {
+        val explicitOverride = resolveExplicitModelOverride()
+        val now = clockMs()
+        val currentCached = modelCacheMutex.withLock {
+            if (!forceRefresh &&
+                cachedModels.isNotEmpty() &&
+                (now - cacheUpdatedAtMs) < MODEL_CACHE_TTL_MS
+            ) {
+                cachedModels
+            } else {
+                null
+            }
+        }
+
+        if (currentCached != null) {
+            return prioritizeExplicitOverride(currentCached, explicitOverride)
+        }
+
+        val discovered = discoverModelsFromApi(apiKey)
+        val ranked = if (discovered.isNotEmpty()) {
+            rankDiscoveredModels(discovered)
+        } else {
+            emptyList()
+        }
+
+        if (ranked.isNotEmpty()) {
+            modelCacheMutex.withLock {
+                cachedModels = ranked
+                cacheUpdatedAtMs = clockMs()
+            }
+            logger.info("Discovered {} eligible Gemini models: {}", ranked.size, ranked.joinToString(", "))
+            return prioritizeExplicitOverride(ranked, explicitOverride)
+        }
+
+        // Only if discovery itself fails, retain prior cache or minimal emergency candidates
+        val fallback = modelCacheMutex.withLock { cachedModels }.ifEmpty {
+            listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        }
+        return prioritizeExplicitOverride(fallback, explicitOverride)
+    }
+
+    private suspend fun discoverModelsFromApi(apiKey: String): List<GeminiModelInfo> {
+        val collected = mutableListOf<GeminiModelInfo>()
+        var pageToken: String? = null
+        var pageCount = 0
+
+        try {
+            do {
+                pageCount++
+                val listUrl = buildString {
+                    append("https://generativelanguage.googleapis.com/v1beta/models?key=")
+                    append(apiKey)
+                    if (!pageToken.isNullOrBlank()) {
+                        append("&pageToken=")
+                        append(pageToken)
+                    }
+                }
+                val response = client.get(listUrl) {
+                    timeout {
+                        requestTimeoutMillis = 12_000L
+                        connectTimeoutMillis = 8_000L
+                        socketTimeoutMillis = 12_000L
+                    }
+                }
+                if (!response.status.isSuccess()) {
+                    val body = response.bodyAsText()
+                    logger.error(
+                        "Gemini model discovery failed [status={} {}]: {}",
+                        response.status.value,
+                        response.status.description,
+                        body
+                    )
+                    break
+                }
+                val payload = json.decodeFromString<GeminiModelListResponse>(response.bodyAsText())
+                collected.addAll(payload.models)
+                pageToken = payload.nextPageToken?.takeIf { it.isNotBlank() }
+            } while (pageToken != null && pageCount < 5)
+        } catch (e: Exception) {
+            logger.warn("Gemini model discovery request failed: {}", e.message)
+        }
+
+        return collected
+    }
+
+    internal fun rankDiscoveredModels(models: List<GeminiModelInfo>): List<String> {
+        return models
+            .asSequence()
+            .filter { model ->
+                model.supportedGenerationMethods.any { it.equals("generateContent", ignoreCase = true) }
+            }
+            .map { model -> model.name.removePrefix("models/").trim() }
+            .filter { id ->
+                id.isNotBlank() &&
+                    id.contains("gemini", ignoreCase = true) &&
+                    EXCLUDED_KEYWORDS.none { excluded -> id.contains(excluded, ignoreCase = true) }
+            }
+            .distinct()
+            .sortedWith(modelPreferenceComparator())
+            .toList()
+    }
+
+    private fun prioritizeExplicitOverride(
+        rankedModels: List<String>,
+        explicitOverride: String?
+    ): List<String> {
+        if (explicitOverride.isNullOrBlank()) return rankedModels
+        return (listOf(explicitOverride) + rankedModels).distinct()
+    }
+
+    private fun modelPreferenceComparator(): Comparator<String> = Comparator { a, b ->
+        val tierA = modelTier(a)
+        val tierB = modelTier(b)
+        if (tierA != tierB) return@Comparator tierA.compareTo(tierB)
+
+        val verA = parseVersionTuple(a)
+        val verB = parseVersionTuple(b)
+        for (i in 0 until 3) {
+            if (verA[i] != verB[i]) {
+                return@Comparator verB[i].compareTo(verA[i]) // Newest version first
+            }
+        }
+
+        val stableA = isStableModelId(a)
+        val stableB = isStableModelId(b)
+        if (stableA != stableB) return@Comparator if (stableA) -1 else 1
+
+        a.compareTo(b)
+    }
+
+    private fun modelTier(id: String): Int {
+        val lower = id.lowercase()
+        val isFlash = lower.contains("flash")
+        val isLite = lower.contains("lite")
+        val isExpOrPreview = lower.contains("-exp") || lower.contains("preview") || lower.contains("thinking")
+        return when {
+            isFlash && !isLite && !isExpOrPreview -> 0 // Active stable Flash (newest -> oldest)
+            isFlash && isLite && !isExpOrPreview -> 1  // Active stable Flash-Lite
+            isFlash && !isLite -> 2                    // Preview/exp Flash
+            isFlash -> 3                               // Preview/exp Flash-Lite
+            else -> 4                                  // Pro / other text models as fallback
+        }
+    }
+
+    private fun parseVersionTuple(id: String): IntArray {
+        val match = VERSION_REGEX.find(id.lowercase()) ?: return intArrayOf(0, 0, 0)
+        val major = match.groupValues[1].toIntOrNull() ?: 0
+        val minor = match.groupValues[2].toIntOrNull() ?: 0
+        val patch = match.groupValues[3].toIntOrNull() ?: 0
+        return intArrayOf(major, minor, patch)
+    }
+
+    private fun isStableModelId(id: String): Boolean {
+        val lower = id.lowercase()
+        return !lower.contains("exp") && !lower.contains("preview") && !lower.contains("thinking")
     }
 
     suspend fun parseExpense(request: AiParseExpenseRequest): AiParseExpenseResponse {
@@ -149,34 +320,41 @@ class GeminiAiService(
             }
         }
 
-        val primaryModel = resolveModel()
-        val candidateModels = candidateModelsFor(primaryModel)
-
-        var lastError: Exception? = null
+        val initialCandidates = getCandidateModels(apiKey, forceRefresh = false)
+        val attemptedModels = mutableSetOf<String>()
         val errorDetails = mutableListOf<String>()
+        var lastError: Exception? = null
+        var sawNotFound = false
         var responseJsonString: String? = null
 
-        for (model in candidateModels) {
-            val endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-            logger.info("Calling Gemini API: POST {} (model={})", endpointUrl, model)
+        suspend fun tryCandidates(candidates: List<String>) {
+            for (model in candidates) {
+                if (!attemptedModels.add(model)) continue
+                val endpointUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                logger.info("Calling Gemini API: POST {} (model={})", endpointUrl, model)
 
-            try {
-                val response = client.post(endpointUrl) {
-                    timeout {
-                        requestTimeoutMillis = 35_000L
-                        socketTimeoutMillis = 35_000L
+                try {
+                    val response = client.post(endpointUrl) {
+                        timeout {
+                            requestTimeoutMillis = PER_MODEL_TIMEOUT_MS
+                            connectTimeoutMillis = 8_000L
+                            socketTimeoutMillis = PER_MODEL_TIMEOUT_MS
+                        }
+                        header("x-goog-api-key", apiKey)
+                        contentType(ContentType.Application.Json)
+                        setBody(requestPayload)
                     }
-                    header("x-goog-api-key", apiKey)
-                    contentType(ContentType.Application.Json)
-                    setBody(requestPayload)
-                }
 
-                if (response.status.isSuccess()) {
-                    responseJsonString = response.bodyAsText()
-                    logger.info("Successfully received Gemini response from model: {}", model)
-                    break
-                } else {
+                    if (response.status.isSuccess()) {
+                        responseJsonString = response.bodyAsText()
+                        logger.info("Successfully received Gemini response from model: {}", model)
+                        return
+                    }
+
                     val errorBody = response.bodyAsText()
+                    if (response.status == HttpStatusCode.NotFound) {
+                        sawNotFound = true
+                    }
                     logger.error(
                         "Gemini API non-200 error [model={}, url={}, status={} {}]: {}",
                         model,
@@ -185,27 +363,44 @@ class GeminiAiService(
                         response.status.description,
                         errorBody
                     )
-                    val summary = "$model -> ${response.status.value} ${response.status.description}: ${errorBody.take(300)}"
+                    val summary = "$model -> ${response.status.value} ${response.status.description}: ${errorBody.take(250)}"
                     errorDetails.add(summary)
                     lastError = AppException.Internal("Gemini API error ($summary)")
+
+                    // Advance on 404, 429, 503 (or any other 5xx / transient error)
+                    if (response.status.value !in RETRYABLE_OR_UNAVAILABLE_STATUSES && response.status.value < 500) {
+                        // Still continue trying other candidates if 400 was model-specific (e.g. responseMimeType unsupported)
+                        continue
+                    }
+                } catch (e: Exception) {
+                    logger.warn("Gemini API request failed [model={}, error={}]: {}", model, e::class.simpleName, e.message)
+                    errorDetails.add("$model -> ${e::class.simpleName}: ${e.message}")
+                    lastError = e
                 }
-            } catch (e: Exception) {
-                logger.error("Gemini API request exception [model={}, url={}]: {}", model, endpointUrl, e.message, e)
-                errorDetails.add("$model -> ${e::class.simpleName}: ${e.message}")
-                lastError = e
             }
         }
 
+        tryCandidates(initialCandidates)
+
+        // If all cached candidates failed and we encountered a 404, force-refresh discovery once and try new candidates
+        if (responseJsonString == null && sawNotFound) {
+            logger.warn("All cached Gemini candidates failed with 404 encountered; refreshing model discovery cache...")
+            val refreshedCandidates = getCandidateModels(apiKey, forceRefresh = true)
+            tryCandidates(refreshedCandidates)
+        }
+
         if (responseJsonString == null) {
-            val combinedErrors = errorDetails.joinToString(" | ").ifBlank { lastError?.message ?: "All candidate models failed" }
+            val combinedErrors = errorDetails.joinToString(" | ").ifBlank { lastError?.message ?: "All discovered models failed" }
             throw AppException.Internal(
                 "Failed to communicate with AI parsing service: $combinedErrors",
                 cause = lastError
             )
         }
 
+        val rawResponseJson = responseJsonString ?: throw AppException.Internal("Empty response from AI parsing service")
+
         return try {
-            val root = json.parseToJsonElement(responseJsonString).jsonObject
+            val root = json.parseToJsonElement(rawResponseJson).jsonObject
             val candidates = root["candidates"]?.jsonArray
             val firstCandidate = candidates?.firstOrNull()?.jsonObject
             val content = firstCandidate?.get("content")?.jsonObject
@@ -256,5 +451,26 @@ class GeminiAiService(
             logger.error("Failed to parse Gemini output: {}", e.message, e)
             throw AppException.Internal("Could not interpret AI response: ${e.message}", cause = e)
         }
+    }
+
+    companion object {
+        internal const val MODEL_CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
+        internal const val PER_MODEL_TIMEOUT_MS = 13_000L // 12s-15s fast failover
+
+        private val EXCLUDED_KEYWORDS = listOf(
+            "tts",
+            "image",
+            "live",
+            "transcribe",
+            "audio",
+            "embedding",
+            "robotics",
+            "computer-use",
+            "deep-research",
+            "nano-banana"
+        )
+
+        private val RETRYABLE_OR_UNAVAILABLE_STATUSES = setOf(404, 429, 503)
+        private val VERSION_REGEX = Regex("""gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?""")
     }
 }
